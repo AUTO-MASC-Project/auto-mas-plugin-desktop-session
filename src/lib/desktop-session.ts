@@ -1,5 +1,6 @@
+import type { PluginFiles } from '@auto-mas/plugin-sdk/server/files'
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { desktopSessionHelper } from './desktop-session-native.ts'
@@ -32,12 +33,12 @@ export class WindowsDesktopSession implements DesktopSession {
   private readonly helpers = new Set<Handle>()
   private closed = false
   private lastError = ''
-  private readonly dataDir: string
+  private readonly files: PluginFiles
   private readonly config: Config
   private readonly publish: () => void
 
-  constructor(dataDir: string, config: Config, publish: () => void) {
-    this.dataDir = dataDir
+  constructor(files: PluginFiles, config: Config, publish: () => void) {
+    this.files = files
     this.config = config
     this.publish = publish
   }
@@ -231,10 +232,7 @@ export class WindowsDesktopSession implements DesktopSession {
     for (const handle of handles) handle.stop()
     await Promise.allSettled(handles.map(handle => handle.stopped))
     const directory = await this.directory?.catch(() => undefined)
-    if (directory) {
-      await rm(join(directory, 'desktop-session.ps1'), { force: true })
-      await rmdir(directory)
-    }
+    if (directory) await rm(directory, { recursive: true, force: true })
   }
 
   private requireWindows() {
@@ -243,10 +241,14 @@ export class WindowsDesktopSession implements DesktopSession {
   }
 
   private async createHelper() {
-    await mkdir(this.dataDir, { recursive: true })
-    const directory = await mkdtemp(join(this.dataDir, 'desktop-session-'))
-    await writeFile(join(directory, 'desktop-session.ps1'), '\uFEFF' + desktopSessionHelper, { flag: 'wx', mode: 0o600 })
-    return directory
+    const directory = await this.files.work()
+    try {
+      await writeFile(join(directory, 'desktop-session.ps1'), '\uFEFF' + desktopSessionHelper, { flag: 'wx', mode: 0o600 })
+      return directory
+    } catch (error) {
+      await rm(directory, { recursive: true, force: true })
+      throw error
+    }
   }
 
   private async launch(mode: 'inspect' | 'viewer' | 'logoff' | 'launcher', sessionId: number,
@@ -256,7 +258,8 @@ export class WindowsDesktopSession implements DesktopSession {
     this.requireWindows()
     const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File',
-      join(directory, 'desktop-session.ps1'), '-Mode', mode, '-SessionId', String(sessionId)], { windowsHide: true, stdio: 'pipe' })
+      join(directory, 'desktop-session.ps1'), '-Mode', mode, '-SessionId', String(sessionId)], { windowsHide: true, stdio: 'pipe',
+      env: { ...process.env, TEMP: directory, TMP: directory, TMPDIR: directory } })
     let nativeError = ''
     let pipeError = ''
     let stopTimer: ReturnType<typeof setTimeout> | undefined

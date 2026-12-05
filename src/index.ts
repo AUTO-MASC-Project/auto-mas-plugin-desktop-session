@@ -9,12 +9,12 @@ const Config = Schema.object({
   height: Schema.natural().min(480).max(2160).default(720).description('分身桌面高度。'),
 })
 
-export default function createFeature({ dataDir, publish }: FeatureRuntime): Feature {
+export default function createFeature({ files, publish }: FeatureRuntime): Feature {
   return {
     id: 'desktop-session', name: 'Windows 桌面分身', description: '打开当前 Windows 用户的子会话预览，并在其中运行通用和 MaaFramework 托管。',
     component: {
       Config, inject: ['mas.ui'], provide: ['mas.desktop-session'], apply(ctx: Context, config: ReturnType<typeof Config>) {
-        const session = new WindowsDesktopSession(dataDir, config, publish)
+        const session = new WindowsDesktopSession(files.forPlugin('desktop-session'), config, publish)
         ctx.provide('mas.desktop-session', session)
         ctx.effect(() => () => session.close())
         const actions = process.platform === 'win32' ? [

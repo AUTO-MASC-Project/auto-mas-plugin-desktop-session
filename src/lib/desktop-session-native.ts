@@ -7,6 +7,9 @@ param(
     [string] $PipeName = ''
 )
 $ErrorActionPreference = 'Stop'
+# The worker can also start through Task Scheduler in a different session.
+$env:TEMP = $PSScriptRoot
+$env:TMP = $PSScriptRoot
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $source = @'
