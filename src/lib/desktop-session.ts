@@ -48,13 +48,10 @@ export class WindowsDesktopSession implements DesktopSession {
       sessionId: this.sessionId || undefined, active: this.running, error: this.lastError }
   }
 
-  ready(script: Script) {
+  // The host checks the adapter's desktopSession declaration and the target before calling this.
+  ready(_script: Script) {
     this.requireWindows()
     if (!this.connected || !this.viewer || !this.sessionId) throw new Error('请先连接当前应用的 Windows 桌面分身')
-    if (!['general', 'maafw'].includes(script.adapter) || script.emulatorId || script.gameId) {
-      throw new Error('桌面分身目前仅支持未关联游戏或模拟器的通用和 MaaFramework 托管')
-    }
-    if (script.windowHandle !== undefined) throw new Error('请用项目的窗口标题或类名规则查找桌面分身内的窗口')
   }
 
   waiting(id: string) { return this.waitingStart?.id === id && !this.waitingStart.controller.signal.aborted }
