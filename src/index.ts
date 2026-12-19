@@ -1,16 +1,20 @@
 import type { Context } from 'cordis'
 import { WindowsDesktopSession } from './lib/desktop-session.ts'
-import { ui, type Feature, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
+import { database, ui, type Feature, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { Schema } from '@auto-mas/plugin-sdk/server/schema'
 import type { QueueExtensionField, QueueExtensions } from '@auto-mas/plugin-sdk/server/queue-extensions'
+import type {} from '@auto-mas/plugin-sdk/server/database'
 import { PowerCountdown, powerActions, powerLabels, powerSupported, type PowerAction } from './lib/power.ts'
 import { clearWakeTasks, keepAwake, syncWakeTasks, wakeNote, wakeSupported, wakeTimes } from './lib/wake.ts'
 
 type Events = { on(name: string, handler: (event: any) => unknown): () => void }
 type Upcoming = { upcoming(now?: Date): Promise<Array<{ at: string }>>; activeIds(): string[] }
-type Queues = { get<T>(collection: string, id: string): Promise<T | undefined> }
-const afterKey = 'desktop-session.afterAccomplish'
-const delayKey = 'desktop-session.afterAccomplishDelay'
+
+declare module '@auto-mas/plugin-sdk/server/database' {
+  interface MasExtensions {
+    queues: { 'desktop-session': { afterAccomplish?: string; afterAccomplishDelay?: number } }
+  }
+}
 
 const Config = Schema.object({
   password: Schema.string().role('secret').default('').description('可选的当前 Windows 帐户密码。留空时使用 Windows 本身的子会话登录。'),
@@ -41,10 +45,11 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
         events.on('mas/before-script', () => { hold(); countdown.interrupt() })
         events.on('mas/scheduler-idle', event => { letGo(); countdown.begin(!!event.cancelled); void syncWake() })
         events.on('mas/queue-finished', async (event: { queueId: string }) => {
-          const queue = await (ctx.get('mas.database') as Queues).get<{ extensions?: Record<string, unknown> }>('queues', event.queueId)
-          const action = queue?.extensions?.[afterKey]
+          const queue = await database(ctx).get('queues', event.queueId)
+          const values = queue?.extensions?.['desktop-session']
+          const action = values?.afterAccomplish
           if (typeof action !== 'string' || !(powerActions as readonly string[]).includes(action)) return
-          const delay = Number(queue?.extensions?.[delayKey] ?? 60)
+          const delay = Number(values?.afterAccomplishDelay ?? 60)
           countdown.request(action as PowerAction, Number.isFinite(delay) ? Math.max(0, Math.min(3600, delay)) : 60)
         })
         async function syncWake() {
@@ -64,18 +69,18 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
           const registry = scope.get('mas.queue-extensions') as unknown as QueueExtensions
           const options = powerActions.filter(action => powerSupported(action)).map(action => ({ label: powerLabels[action], value: action }))
           const fields: QueueExtensionField[] = [
-            { key: afterKey, label: '队列完成后', kind: 'select', options, default: 'NoAction', section: '电源',
+            { key: 'afterAccomplish', label: '队列完成后', kind: 'select', options, default: 'NoAction', section: '电源',
               hint: '所有队列都结束后，倒计时结束执行。倒计时内有任务开始或被取消则不会执行。' },
-            { key: delayKey, label: '倒计时（秒）', kind: 'number', min: 0, max: 3600, default: 60, section: '电源' },
+            { key: 'afterAccomplishDelay', label: '倒计时（秒）', kind: 'number', min: 0, max: 3600, default: 60, section: '电源' },
           ]
-          scope.effect(() => registry.register(fields))
+          scope.effect(() => registry.register('desktop-session', fields))
         })
         const actions = process.platform === 'win32' ? [
           { type: 'form' as const, title: '检查 Windows 子会话', action: 'desktop-session.inspect', submitLabel: '检查系统状态', fields: [], result: true },
           { type: 'form' as const, title: '打开分身预览', action: 'desktop-session.connect', submitLabel: '连接并打开预览', fields: [] },
           { type: 'form' as const, title: '断开分身', action: 'desktop-session.disconnect', submitLabel: '断开预览连接', fields: [] },
           { type: 'form' as const, title: '注销分身', action: 'desktop-session.logoff', submitLabel: '注销桌面分身',
-            fields: [{ key: 'confirmed', label: '关闭该分身内的程序并注销', kind: 'boolean' }] },
+            fields: [{ key: 'confirmed', label: '关闭该分身内的程序并注销', kind: 'boolean' as const }] },
         ] : []
         ui(ctx).panel(ctx, 'desktop-session-power', [
           { type: 'metrics', title: '电源与唤醒', query: 'desktop-session.power' },
