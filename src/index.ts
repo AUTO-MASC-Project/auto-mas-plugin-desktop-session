@@ -17,9 +17,8 @@ declare module '@auto-mas/plugin-sdk/server/database' {
 }
 
 const Config = Schema.object({
-  password: Schema.string().role('secret').default('').description('可选的当前 Windows 帐户密码。留空时使用 Windows 本身的子会话登录。'),
-  width: Schema.natural().min(640).max(3840).default(1280).description('分身桌面宽度。'),
-  height: Schema.natural().min(480).max(2160).default(720).description('分身桌面高度。'),
+  width: Schema.natural().min(640).max(3840).default(1920).description('分身桌面宽度。'),
+  height: Schema.natural().min(480).max(2160).default(1080).description('分身桌面高度。游戏脚本大多要求 1920×1080。修改后注销分身再连接即可生效。'),
   preventSleep: Schema.boolean().default(true).description('队列运行期间阻止系统睡眠。Windows 为主，macOS 与 Linux 尽力支持。'),
   wake: Schema.boolean().default(false).description(`在定时队列开始前自动唤醒电脑（通过 Windows 任务计划程序）。仅限 Windows。${wakeNote}`),
   wakeLeadMinutes: Schema.natural().min(1).max(60).default(5).description('提前多少分钟唤醒。'),
@@ -27,10 +26,11 @@ const Config = Schema.object({
 
 export default function createFeature({ files, publish }: FeatureRuntime): Feature {
   return {
-    id: 'desktop-session', name: 'Windows 桌面分身', description: '打开当前 Windows 用户的子会话预览，并在其中运行声明支持桌面分身的托管。',
+    id: 'desktop-session', name: 'Windows 桌面分身', description: '在独立的 Windows 桌面中运行游戏和脚本，不占用主桌面的鼠标、键盘和焦点。',
     component: {
-      Config, inject: ['mas.ui', 'mas.database'], provide: ['mas.desktop-session'], apply(ctx: Context, config: ReturnType<typeof Config>) {
+      Config, inject: ['mas.ui', 'mas.database'], provide: ['mas.desktop-session'], async apply(ctx: Context, config: ReturnType<typeof Config>) {
         const session = new WindowsDesktopSession(files.forPlugin('desktop-session'), config, publish)
+        await session.load()
         ctx.provide('mas.desktop-session', session)
         ctx.effect(() => () => session.close())
         const countdown = new PowerCountdown({ busy: () => ((ctx.get('mas.scheduler') as Upcoming | undefined)?.activeIds().length ?? 0) > 0,
@@ -76,11 +76,18 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
           scope.effect(() => registry.register('desktop-session', fields))
         })
         const actions = process.platform === 'win32' ? [
-          { type: 'form' as const, title: '检查 Windows 子会话', action: 'desktop-session.inspect', submitLabel: '检查系统状态', fields: [], result: true },
-          { type: 'form' as const, title: '打开分身预览', action: 'desktop-session.connect', submitLabel: '连接并打开预览', fields: [] },
-          { type: 'form' as const, title: '断开分身', action: 'desktop-session.disconnect', submitLabel: '断开预览连接', fields: [] },
+          { type: 'form' as const, title: '首次使用', text: '在运行 AUTO-MASC 的电脑上操作：确认一次 Windows 管理员提示，再输入一次 Windows 密码。密码验证后加密保存在本机，之后的任务自动登录分身。',
+            action: 'desktop-session.setup', submitLabel: '开通桌面分身', fields: [] },
+          { type: 'table' as const, title: '环境检查', query: 'desktop-session.checks',
+            columns: [{ key: 'label', label: '项目' }, { key: 'state', label: '结果' }, { key: 'detail', label: '说明' }] },
+          { type: 'form' as const, title: '检查环境', action: 'desktop-session.check', submitLabel: '重新检查', fields: [] },
+          { type: 'form' as const, title: '预览窗口', text: '关闭或最小化预览窗口后，分身继续在后台运行。', action: 'desktop-session.connect', submitLabel: '打开预览', fields: [] },
+          { type: 'form' as const, title: '断开分身', text: '分身内的程序保留，但画面停止更新。', action: 'desktop-session.disconnect', submitLabel: '断开连接', fields: [] },
           { type: 'form' as const, title: '注销分身', action: 'desktop-session.logoff', submitLabel: '注销桌面分身',
             fields: [{ key: 'confirmed', label: '关闭该分身内的程序并注销', kind: 'boolean' as const }] },
+          { type: 'form' as const, title: 'Windows 密码', text: '修改过 Windows 密码后，在这里重新验证。', action: 'desktop-session.password', submitLabel: '重新验证密码', fields: [] },
+          { type: 'form' as const, title: '停用', text: '删除保存的密码，并恢复开通前的系统设置。', action: 'desktop-session.restore', submitLabel: '停用桌面分身',
+            fields: [{ key: 'confirmed', label: '删除密码并恢复系统设置', kind: 'boolean' as const }] },
         ] : []
         ui(ctx).panel(ctx, 'desktop-session-power', [
           { type: 'metrics', title: '电源与唤醒', query: 'desktop-session.power' },
@@ -100,12 +107,23 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
         ui(ctx).panel(ctx, 'desktop-session', [{ type: 'metrics', title: 'Windows 桌面分身', query: 'desktop-session.status' }, ...actions], {
           'desktop-session.status': () => {
             const state = session.status()
-            const mode = !state.supported ? '仅适用于 Windows' : state.connected ? '已连接' : state.opening ? '正在连接' : '未连接'
-            return [{ label: '分身连接', value: mode, detail: state.error || undefined },
+            const mode = !state.supported ? '仅适用于 Windows' : state.step ? '正在开通' : state.connected ? '已连接' : state.opening ? '正在连接' : '未连接'
+            const password = { missing: '未保存', rejected: '已失效', saved: '已保存' }[state.password]
+            return [{ label: '分身连接', value: mode, detail: state.step || state.error || (!state.connected && state.password === 'saved' ? '任务开始时自动连接' : undefined) },
+              ...(state.supported ? [{ label: 'Windows 密码', value: password, detail: state.password === 'rejected' ? '请重新验证密码' : undefined }] : []),
               ...(state.sessionId ? [{ label: '分身会话', value: state.sessionId, detail: '活动运行 ' + state.active }] : [])]
           },
+          'desktop-session.checks': () => session.checks().map(item => ({ label: item.label, state: item.ok ? '通过' : item.repairable ? '可自动修复' : '需要处理', detail: item.detail })),
         }, {
-          'desktop-session.inspect': () => session.inspect(),
+          // Someone has to answer two prompts, so the console only follows the progress.
+          'desktop-session.setup': () => { void session.setup().catch(error => ctx.logger('desktop-session').warn(`开通桌面分身失败：${error instanceof Error ? error.message : String(error)}`)) },
+          'desktop-session.check': async () => { await session.check() },
+          'desktop-session.password': () => session.verifyPassword(),
+          'desktop-session.restore': async input => {
+            if (input.confirmed !== true) throw new Error('请确认停用桌面分身')
+            await session.restoreSettings()
+            await session.forgetPassword()
+          },
           'desktop-session.connect': () => session.connect(),
           'desktop-session.disconnect': () => session.disconnect(),
           'desktop-session.logoff': input => {

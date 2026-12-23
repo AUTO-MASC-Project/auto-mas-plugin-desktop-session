@@ -1,19 +1,32 @@
+import type { EnvironmentHost } from '@auto-mas/plugin-sdk/server/environment'
 import type { PluginFiles } from '@auto-mas/plugin-sdk/server/files'
 import { spawn } from 'node:child_process'
-import { rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { existsSync, realpathSync } from 'node:fs'
+import { readFile, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
-import { desktopSessionHelper } from './desktop-session-native.ts'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { desktopSessionHelper, settingsScript } from './desktop-session-native.ts'
 import { stopProcess, type Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions, RunProcessInput } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 
-type Config = { password: string; width: number; height: number }
-type NativeMessage = { type?: string; message?: string; sessionId?: number; active?: boolean; enabled?: boolean; parentId?: number; line?: string; code?: number }
-type Handle = { stopped: Promise<void>; stop: () => void }
+type Config = { width: number; height: number }
+type Mode = 'inspect' | 'check' | 'credential' | 'viewer' | 'logoff' | 'launcher' | 'agent'
+type NativeMessage = { type?: string; message?: string; sessionId?: number; active?: boolean; enabled?: boolean; parentId?: number; line?: string; code?: number
+  id?: number; value?: unknown; error?: string | null }
+type Snapshot = { edition: string; build: number; x64: boolean; interactive: boolean; control: boolean; scheduler: boolean; service: string; startMode: string
+  child: boolean; policyDenied: boolean; denied: boolean; localDenied: boolean; listening: boolean; exposed: boolean; microsoft: boolean }
+type Original = Parameters<typeof settingsScript>[1]
+type Handle = { stopped: Promise<void>; stop: () => void; send: (line: string) => void }
 type WaitingStart = { id: string; controller: AbortController; resume?: () => void; fail?: (reason: string) => void; timer?: ReturnType<typeof setTimeout> }
+type AgentRequest = { op: 'start' | 'list' | 'open'; command: string; args?: string[]; cwd?: string }
+
+export type CheckItem = { label: string; ok: boolean; repairable: boolean; detail: string }
 
 export interface DesktopSession {
   ready(script: Script): void
+  open(signal: AbortSignal): Promise<void>
+  host(base: EnvironmentHost): EnvironmentHost
   launchProcess(input: RunProcessInput, options: RunOptions): Promise<void>
   startAfterConnect<T>(id: string, start: () => Promise<T>): Promise<T>
   deferStartup(id: string, resume: () => void, fail: (reason: string) => void): (() => void) | undefined
@@ -22,17 +35,30 @@ export interface DesktopSession {
   cancelWaiting(id: string): boolean
 }
 
+const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+
 export class WindowsDesktopSession implements DesktopSession {
   private directory?: Promise<string>
   private viewer?: Handle
-  private connecting = false
+  private agent?: Promise<Handle>
+  private connection?: Promise<void>
   private waitingStart?: WaitingStart
   private connected = false
   private sessionId = 0
   private running = 0
   private readonly helpers = new Set<Handle>()
+  private readonly requests = new Map<number, PromiseWithResolvers<unknown>>()
+  private requestId = 0
   private closed = false
+  // Set while the application itself ends the connection.
+  private stopping = false
   private lastError = ''
+  private step = ''
+  private credential = ''
+  private saved = false
+  // A password Windows refused is not tried again: repeated failures lock the account.
+  private rejected = false
+  private items: CheckItem[] = []
   private readonly files: PluginFiles
   private readonly config: Config
   private readonly publish: () => void
@@ -43,15 +69,35 @@ export class WindowsDesktopSession implements DesktopSession {
     this.publish = publish
   }
 
+  async load() {
+    this.credential = join(await this.files.data(), 'credential.json')
+    this.saved = existsSync(this.credential)
+  }
+
   status() {
-    return { supported: process.platform === 'win32', connected: this.connected, opening: this.connecting && !this.connected,
+    return { supported: process.platform === 'win32', connected: this.connected, opening: !!this.connection && !this.connected, step: this.step,
+      password: !this.saved ? 'missing' as const : this.rejected ? 'rejected' as const : 'saved' as const,
       sessionId: this.sessionId || undefined, active: this.running, error: this.lastError }
   }
+
+  checks() { return this.items }
 
   // The host checks the adapter's desktopSession declaration and the target before calling this.
   ready(_script: Script) {
     this.requireWindows()
-    if (!this.connected || !this.viewer || !this.sessionId) throw new Error('请先连接当前应用的 Windows 桌面分身')
+    if (!this.connected) this.requirePassword()
+  }
+
+  /** Connects in the background when needed, so scheduled runs work without anyone at the machine. */
+  async open(signal: AbortSignal) {
+    this.requireWindows()
+    signal.throwIfAborted()
+    if (this.connected) return
+    const aborted = Promise.withResolvers<never>()
+    const abort = () => aborted.reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    try { await Promise.race([this.connectWith(true), aborted.promise]) }
+    finally { signal.removeEventListener('abort', abort) }
   }
 
   waiting(id: string) { return this.waitingStart?.id === id && !this.waitingStart.controller.signal.aborted }
@@ -64,10 +110,11 @@ export class WindowsDesktopSession implements DesktopSession {
     return true
   }
 
+  // With a saved password the run connects by itself. Otherwise it waits for someone to finish the setup.
   deferStartup(id: string, resume: () => void, fail: (reason: string) => void): (() => void) | undefined {
-    if (process.platform !== 'win32' || this.closed || this.connected || this.waitingStart) return undefined
+    if (process.platform !== 'win32' || this.closed || this.connected || this.waitingStart || this.usable()) return undefined
     const pending: WaitingStart = { id, controller: new AbortController(), resume, fail }
-    pending.timer = setTimeout(() => { this.failWaiting('等待桌面分身首次登录超时') }, 120_000)
+    pending.timer = setTimeout(() => { this.failWaiting('等待开通桌面分身超时') }, 120_000)
     pending.timer.unref()
     this.waitingStart = pending
     this.publish()
@@ -87,116 +134,332 @@ export class WindowsDesktopSession implements DesktopSession {
   }
 
   async startAfterConnect<T>(id: string, start: () => Promise<T>): Promise<T> {
-    if (this.waitingStart) throw new Error('已有一个等待桌面分身登录的任务')
     if (this.connected) return start()
+    if (this.waitingStart) throw new Error('已有一个等待桌面分身登录的任务')
     const request = { id, controller: new AbortController() }
     this.waitingStart = request
     this.publish()
     try {
-      await this.connect()
-      request.controller.signal.throwIfAborted()
-      if (!this.connected) throw new Error('桌面分身已断开')
+      await this.open(request.controller.signal)
       return await start()
-    } catch (error) {
-      request.controller.signal.throwIfAborted()
-      throw error
     } finally {
-      this.waitingStart = undefined
+      if (this.waitingStart === request) this.waitingStart = undefined
       this.publish()
     }
   }
 
-  async inspect() {
+  /** Reads every condition of the feature. Nothing is changed. */
+  async check() {
     this.requireWindows()
-    let snapshot: NativeMessage | undefined
-    const helper = await this.launch('inspect', 0, message => { if (message.type === 'status') snapshot = message })
-    const timer = setTimeout(helper.stop, 15_000)
-    timer.unref()
-    try { await helper.stopped }
-    finally { clearTimeout(timer) }
-    if (!snapshot?.parentId) throw new Error('请从 Windows 交互式桌面使用桌面分身')
-    return { parentId: snapshot.parentId, existingSessionId: snapshot.sessionId, systemEnabled: snapshot.enabled, active: snapshot.active }
+    let state: Snapshot | undefined
+    await this.finish('check', 60_000, message => { if (message.type === 'check') state = message as unknown as Snapshot })
+    if (!state) throw new Error('无法读取 Windows 桌面分身的环境')
+    const home = /^Core/u.test(state.edition)
+    const item = (label: string, ok: boolean, detail: string, repairable = false): CheckItem => ({ label, ok, detail, repairable: !ok && repairable })
+    this.items = [
+      item('Windows 版本', state.x64 && !home, home ? '家庭版不提供远程桌面服务，需要专业版、企业版或教育版' : `${state.edition}（${state.build}）`),
+      item('交互式桌面', state.interactive, state.interactive ? '当前应用运行在已登录的桌面' : '请从已登录的 Windows 桌面启动应用，不要作为系统服务运行'),
+      item('远程桌面控件', state.control, state.control ? '可用' : '系统缺少 mstscax.dll'),
+      item('任务计划服务', state.scheduler, state.scheduler ? '运行中' : '请启用 Task Scheduler 服务'),
+      item('组策略', !state.policyDenied, state.policyDenied ? '组策略禁止远程桌面连接，需要管理员在组策略中放行' : '未禁止'),
+      item('允许本机连接', !state.denied, state.denied ? '系统当前拒绝远程桌面连接' : '已允许', !state.policyDenied),
+      item('远程桌面服务', state.service === 'Running' && state.startMode === 'Auto',
+        state.service !== 'Running' ? '未运行' : state.startMode === 'Auto' ? '运行中，随系统启动' : '运行中，但重启电脑后不会自动启动', true),
+      item('子会话', state.child, state.child ? '已启用' : '未启用', true),
+      item('本机监听', state.listening, state.listening ? '正常' : '远程桌面端口没有响应', true),
+      item('Windows 密码', this.usable(), this.rejected ? 'Windows 拒绝了保存的密码，请重新验证' : this.saved ? '已加密保存'
+        : state.microsoft ? '未保存。微软账户需要网页登录的密码，不是 PIN' : '未保存'),
+      // Only a hint: the local connection works either way.
+      item('局域网访问', true, state.exposed ? '防火墙已放行远程桌面，局域网内的设备可以尝试连接本机' : '防火墙未放行，局域网设备无法连接本机'),
+    ]
+    this.publish()
+    return state
   }
 
-  async connect() {
+  /** One pass from an untouched Windows to a verified session. The user confirms one UAC prompt and enters the password once. */
+  async setup() {
+    if (this.step) throw new Error('桌面分身正在开通')
     this.requireWindows()
-    if (this.viewer || this.connecting) throw new Error(this.connected ? '桌面分身已连接，请通过任务栏打开预览窗口' : '桌面分身正在连接')
-    this.connecting = true
-    this.publish()
-    const pending = this.waitingStart
-    try { await this.openViewer(pending) }
+    this.lastError = ''
+    try {
+      this.progress('正在检查环境')
+      const state = await this.check()
+      const blocked = this.items.filter(item => !item.ok && !item.repairable && item.label !== 'Windows 密码')
+      if (blocked.length) throw new Error(blocked.map(item => `${item.label}：${item.detail}`).join('；'))
+      if (this.items.some(item => item.repairable)) {
+        this.progress('正在修改系统设置，请在弹出的 Windows 提示中选择「是」')
+        await this.repair(state)
+      }
+      if (!this.usable()) {
+        this.progress('请在弹出的窗口中输入 Windows 密码')
+        await this.verifyPassword()
+      }
+      if (!this.connected) {
+        this.progress('正在登录桌面分身')
+        await this.connectWith(false)
+      }
+      this.progress('正在确认分身内可以运行程序')
+      await this.request({ op: 'list', command: 'explorer.exe' })
+      await this.check()
+    } catch (error) {
+      this.lastError = messageOf(error)
+      throw error
+    } finally { this.progress('') }
+  }
+
+  private progress(step: string) { this.step = step; this.publish() }
+
+  private async repair(state: Snapshot) {
+    const file = join(await this.files.data(), 'original-settings.json')
+    const original: Original = { denied: state.localDenied, startMode: state.startMode, running: state.service === 'Running', child: state.child }
+    // Later repairs keep the values from before the first one.
+    const first = !existsSync(file)
+    if (first) await writeFile(file, JSON.stringify(original), { mode: 0o600 })
+    try { await this.elevate(settingsScript('repair', original)) }
     catch (error) {
-      if (this.waitingStart === pending && pending?.resume) this.failWaiting(messageOf(error))
+      if (first) await rm(file, { force: true })
       throw error
     }
-    finally { this.connecting = false; this.publish() }
+    await this.check()
+    const left = this.items.filter(item => item.repairable)
+    if (left.length) throw new Error('系统设置修改后仍不满足：' + left.map(item => `${item.label}（${item.detail}）`).join('；'))
   }
 
-  private async openViewer(request: WaitingStart | undefined) {
-    const snapshot = await this.inspect()
-    request?.controller.signal.throwIfAborted()
-    if (snapshot.existingSessionId && snapshot.existingSessionId !== this.sessionId) throw new Error('Windows 已有其他桌面分身，请先在系统中处理该会话')
-    this.sessionId = snapshot.existingSessionId || 0
+  async restoreSettings() {
+    this.requireWindows()
+    const file = join(await this.files.data(), 'original-settings.json')
+    if (this.sessionId || this.viewer) throw new Error('请先注销桌面分身')
+    // Nothing was changed when every setting was already right.
+    if (!existsSync(file)) return
+    const original = JSON.parse(await readFile(file, 'utf8')) as Original
+    await this.elevate(settingsScript('restore', original))
+    await rm(file, { force: true })
+    await this.check()
+  }
+
+  private async elevate(script: string) {
+    const code = await new Promise<number | null>((resolve, reject) => {
+      const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+        "try { $process = Start-Process -FilePath $env:MAS_SHELL -ArgumentList ('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $env:MAS_SCRIPT) -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $process.ExitCode } catch { exit 3 }"],
+      { windowsHide: true, stdio: 'ignore', env: { ...process.env, MAS_SHELL: powershell, MAS_SCRIPT: Buffer.from(script, 'utf16le').toString('base64') } })
+      child.once('error', reject)
+      child.once('close', resolve)
+    })
+    if (code === 3) throw new Error('没有获得管理员权限，系统设置未修改')
+    if (code === 2) throw new Error('系统设置修改失败，且未能完全恢复，请重新检查环境')
+    if (code) throw new Error('系统设置修改失败，已恢复原来的设置')
+  }
+
+  /** Opens a window on this machine. The password never passes through the console. */
+  async verifyPassword() {
+    this.requireWindows()
+    await this.finish('credential', 10 * 60_000, undefined, { file: this.credential })
+    this.saved = true
+    this.rejected = false
     this.lastError = ''
+    this.publish()
+  }
+
+  async forgetPassword() {
+    await rm(this.credential, { force: true })
+    this.saved = false
+    this.rejected = false
+    this.publish()
+  }
+
+  private usable() { return this.saved && !this.rejected }
+
+  private requirePassword() {
+    if (!this.saved) throw new Error('尚未开通桌面分身，请先在「Windows 桌面分身」中点击「开通桌面分身」')
+    if (this.rejected) throw new Error('Windows 拒绝了保存的密码，请在「Windows 桌面分身」中重新验证密码')
+  }
+
+  /** Connects and shows the preview. An open preview comes back to the front. */
+  async connect() {
+    this.requireWindows()
+    const shown = !this.viewer && !this.connection
+    await this.connectWith(false)
+    if (!shown) this.viewer?.send('show')
+  }
+
+  private connectWith(background: boolean): Promise<void> {
+    if (this.connected) return Promise.resolve()
+    if (this.connection) return this.connection
+    const attempt = async () => {
+      this.requirePassword()
+      this.lastError = ''
+      try { await this.openViewer(background) }
+      catch (error) {
+        // Right after boot the service may still be starting, so one failure is not final.
+        if (!background || this.closed || !this.usable() || this.stopping) throw error
+        await sleep(5000)
+        await this.openViewer(background)
+      }
+    }
+    this.stopping = false
+    const connection = attempt().then(() => {
+      const pending = this.waitingStart
+      if (!pending?.resume) return
+      clearTimeout(pending.timer)
+      this.waitingStart = undefined
+      pending.resume()
+    }, error => {
+      this.lastError = messageOf(error)
+      throw error
+    }).finally(() => { this.connection = undefined; this.publish() })
+    this.connection = connection
+    this.publish()
+    return connection
+  }
+
+  private async openViewer(background: boolean) {
+    let snapshot: NativeMessage | undefined
+    await this.finish('inspect', 15_000, message => { if (message.type === 'status') snapshot = message })
+    if (!snapshot?.parentId) throw new Error('请从 Windows 交互式桌面使用桌面分身')
+    if (!snapshot.enabled) throw new Error('Windows 尚未启用子会话，请点击「开通桌面分身」')
+    // A session left over from an earlier run of the application is taken over. An active one belongs to another program.
+    if (snapshot.sessionId && snapshot.active) throw new Error('其他程序正在使用 Windows 桌面分身，请先关闭它')
+    this.sessionId = snapshot.sessionId ?? 0
     const opened = Promise.withResolvers<void>()
-    let helper: Handle
-    helper = await this.launch('viewer', this.sessionId, message => {
+    const helper = await this.launch('viewer', this.sessionId, message => {
       if (message.type === 'connected' && message.sessionId) {
-        this.connected = true
         this.sessionId = message.sessionId
         opened.resolve()
-        const pending = this.waitingStart
-        if (pending?.resume) {
-          clearTimeout(pending.timer)
-          this.waitingStart = undefined
-          pending.resume()
-        }
-        this.publish()
-      } else if (message.type === 'disconnected') {
-        this.connected = false
-        this.publish()
       }
-    }, this.config)
+      if (message.type === 'rejected') this.rejected = true
+    }, { credential: this.credential, width: this.config.width, height: this.config.height, background })
     this.viewer = helper
-    if (request?.controller.signal.aborted) helper.stop()
-    this.publish()
-    const timeout = setTimeout(() => { helper.stop(); opened.reject(new Error('打开桌面分身超时')) }, 57_000)
+    if (this.stopping) helper.stop()
+    const timeout = setTimeout(() => { helper.stop(); opened.reject(new Error('打开桌面分身超时')) }, 100_000)
     timeout.unref()
-    void helper.stopped.then(() => opened.reject(new Error('桌面分身窗口已关闭')), error => {
+    void helper.stopped.then(() => opened.reject(new Error('桌面分身已断开')), error => {
       this.lastError = messageOf(error)
       opened.reject(error)
     }).finally(() => {
-      if (this.viewer === helper) this.viewer = undefined
+      const lost = this.connected && !this.stopping && !this.closed
+      this.viewer = undefined
       this.connected = false
       this.publish()
+      if (lost && this.running && this.usable()) void this.connectWith(true).catch(() => {})
     })
-    try { await opened.promise }
-    finally { clearTimeout(timeout) }
+    try {
+      await opened.promise
+      await this.agentHandle()
+      this.connected = true
+      this.publish()
+    } catch (error) {
+      helper.stop()
+      await helper.stopped.catch(() => {})
+      throw error
+    } finally { clearTimeout(timeout) }
   }
 
   async disconnect() {
     if (this.running) throw new Error('请先停止正在桌面分身执行的任务')
-    const viewer = this.viewer
-    if (this.waitingStart && this.cancelWaiting(this.waitingStart.id) && !viewer) return
-    if (this.connecting && !viewer) throw new Error('桌面分身正在检查系统状态，请稍候')
-    if (!viewer) return
-    viewer.stop()
-    await viewer.stopped
+    this.stopping = true
+    if (this.waitingStart) this.cancelWaiting(this.waitingStart.id)
+    const agent = await this.agent?.catch(() => undefined)
+    agent?.stop()
+    await agent?.stopped.catch(() => {})
+    this.viewer?.stop()
+    await this.viewer?.stopped.catch(() => {})
   }
 
   async logoff() {
     this.requireWindows()
-    const sessionId = this.sessionId
-    if (!sessionId) throw new Error('当前应用没有可注销的桌面分身')
     await this.disconnect()
-    const helper = await this.launch('logoff', sessionId)
-    await helper.stopped
+    let sessionId = this.sessionId
+    if (!sessionId) await this.finish('inspect', 15_000, message => { if (message.type === 'status') sessionId = message.sessionId ?? 0 })
+    if (!sessionId) throw new Error('当前没有可注销的桌面分身')
+    await this.finish('logoff', 30_000, undefined, undefined, sessionId)
     this.sessionId = 0
     this.publish()
   }
 
+  /** The target access of a run, with programs started and looked up inside the session. */
+  host(base: EnvironmentHost): EnvironmentHost {
+    const alive = (pid: number) => {
+      try { process.kill(pid, 0); return true }
+      catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
+    }
+    return {
+      ...base,
+      start: async (executable, args, cwd, signal) => {
+        signal.throwIfAborted()
+        const { pid } = await this.request<{ pid: number }>({ op: 'start', command: executable, args, cwd: cwd ?? (isAbsolute(executable) ? dirname(executable) : undefined) })
+        const close = async () => {
+          const deadline = AbortSignal.timeout(6500)
+          if (alive(pid)) await base.terminate!(pid, deadline)
+          while (alive(pid)) {
+            if (deadline.aborted) throw new Error('已请求停止目标进程，但未确认退出')
+            await sleep(200)
+          }
+        }
+        if (signal.aborted) {
+          try { await close() } finally { signal.throwIfAborted() }
+        }
+        return { pid, exited: () => !alive(pid), close }
+      },
+      desktop: async (executable, signal) => {
+        signal.throwIfAborted()
+        const byName = !isAbsolute(executable) && !/[\\/]/u.test(executable)
+        const wanted = byName ? executable.toLowerCase() : canonical(executable)
+        const rows = await this.request<{ pid: number; image: string; windowHandle: number }[]>({ op: 'list', command: basename(wanted) })
+        signal.throwIfAborted()
+        return rows.filter(row => (byName ? basename(row.image).toLowerCase() : canonical(row.image)) === wanted)
+          .map(({ pid, windowHandle }) => ({ pid, windowHandle }))
+      },
+      openStarward: async (uri, signal) => {
+        signal.throwIfAborted()
+        await this.request({ op: 'open', command: uri })
+      },
+    }
+  }
+
+  private agentHandle(): Promise<Handle> {
+    if (this.agent) return this.agent
+    const opened = Promise.withResolvers<void>()
+    const agent = this.launch('agent', this.sessionId, message => {
+      if (message.type === 'started') opened.resolve()
+      if (message.type !== 'reply' || !message.id) return
+      const pending = this.requests.get(message.id)
+      if (message.error) pending?.reject(new Error(message.error))
+      else pending?.resolve(message.value)
+    }).then(async helper => {
+      void helper.stopped.catch(() => {}).then(() => {
+        if (this.agent === agent) this.agent = undefined
+        const error = new Error('桌面分身已断开')
+        opened.reject(error)
+        for (const pending of this.requests.values()) pending.reject(error)
+      })
+      await Promise.race([opened.promise, helper.stopped])
+      await opened.promise
+      return helper
+    })
+    this.agent = agent
+    agent.catch(() => { if (this.agent === agent) this.agent = undefined })
+    return agent
+  }
+
+  private async request<T>(input: AgentRequest): Promise<T> {
+    this.requireWindows()
+    if (!this.viewer) throw new Error('当前应用的 Windows 桌面分身已断开')
+    const agent = await this.agentHandle()
+    const id = ++this.requestId
+    const pending = Promise.withResolvers<unknown>()
+    this.requests.set(id, pending)
+    const timer = setTimeout(() => pending.reject(new Error('桌面分身没有响应')), 30_000)
+    try {
+      agent.send(JSON.stringify({ id, ...input }))
+      return await pending.promise as T
+    } finally {
+      clearTimeout(timer)
+      this.requests.delete(id)
+    }
+  }
+
   async launchProcess(payload: RunProcessInput, { signal, log, started }: RunOptions) {
-    if (!this.connected || !this.viewer || !this.sessionId || this.closed) throw new Error('当前应用的 Windows 桌面分身已断开')
+    if (!this.connected || !this.sessionId || this.closed) throw new Error('当前应用的 Windows 桌面分身已断开')
     signal.throwIfAborted()
     if (!payload.command) throw new Error('请配置可执行文件')
     if (Buffer.byteLength(JSON.stringify(payload)) > 128 * 1024) throw new Error('桌面分身的启动参数过长')
@@ -224,6 +487,7 @@ export class WindowsDesktopSession implements DesktopSession {
 
   async close() {
     this.closed = true
+    this.stopping = true
     if (this.waitingStart) this.cancelWaiting(this.waitingStart.id)
     const handles = [...this.helpers]
     for (const handle of handles) handle.stop()
@@ -248,12 +512,19 @@ export class WindowsDesktopSession implements DesktopSession {
     }
   }
 
-  private async launch(mode: 'inspect' | 'viewer' | 'logoff' | 'launcher', sessionId: number,
-    receive: (message: NativeMessage) => void = () => {}, payload?: object): Promise<Handle> {
+  /** Runs a helper that ends by itself. */
+  private async finish(mode: Mode, timeout: number, receive?: (message: NativeMessage) => void, payload?: object, sessionId = 0) {
+    const helper = await this.launch(mode, sessionId, receive, payload)
+    const timer = setTimeout(helper.stop, timeout)
+    timer.unref()
+    try { await helper.stopped }
+    finally { clearTimeout(timer) }
+  }
+
+  private async launch(mode: Mode, sessionId: number, receive: (message: NativeMessage) => void = () => {}, payload?: object): Promise<Handle> {
     this.requireWindows()
     const directory = await (this.directory ??= this.createHelper())
     this.requireWindows()
-    const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File',
       join(directory, 'desktop-session.ps1'), '-Mode', mode, '-SessionId', String(sessionId)], { windowsHide: true, stdio: 'pipe',
       env: { ...process.env, TEMP: directory, TMP: directory, TMPDIR: directory } })
@@ -262,8 +533,8 @@ export class WindowsDesktopSession implements DesktopSession {
     let stopTimer: ReturnType<typeof setTimeout> | undefined
     const stop = () => {
       if (stopTimer || child.exitCode !== null || child.signalCode !== null) return
-      child.stdin.end('stop\n')
-      stopTimer = setTimeout(() => stopProcess(child), mode === 'launcher' ? 8_000 : 3_000)
+      if (!child.stdin.writableEnded) child.stdin.end('stop\n')
+      stopTimer = setTimeout(() => stopProcess(child), ['launcher', 'agent', 'viewer'].includes(mode) ? 8_000 : 3_000)
       stopTimer.unref()
     }
     child.stdin.on('error', error => { pipeError ||= messageOf(error) })
@@ -283,13 +554,17 @@ export class WindowsDesktopSession implements DesktopSession {
         else resolve()
       })
     })
-    const handle = { stopped, stop }
+    const handle = { stopped, stop, send: (line: string) => { if (child.stdin.writable) child.stdin.write(line + '\n') } }
     this.helpers.add(handle)
     void stopped.then(() => this.helpers.delete(handle), () => this.helpers.delete(handle))
-    if (payload) child.stdin.write(JSON.stringify(payload) + '\n')
-    else child.stdin.end()
+    if (payload) handle.send(JSON.stringify(payload))
+    else if (mode !== 'agent') child.stdin.end()
     return handle
   }
+}
+
+function canonical(path: string) {
+  try { return realpathSync.native(path).toLowerCase() } catch { return resolve(path).toLowerCase() }
 }
 
 function messageOf(error: unknown) { return error instanceof Error ? error.message : String(error) }
