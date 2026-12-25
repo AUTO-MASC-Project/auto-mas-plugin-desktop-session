@@ -5,9 +5,11 @@ import { Schema } from '@auto-mas/plugin-sdk/server/schema'
 import type { QueueExtensionField, QueueExtensions } from '@auto-mas/plugin-sdk/server/queue-extensions'
 import type {} from '@auto-mas/plugin-sdk/server/database'
 import { PowerCountdown, powerActions, powerLabels, powerSupported, type PowerAction } from './lib/power.ts'
+import { IdleTimer } from './lib/idle.ts'
 import { clearWakeTasks, keepAwake, syncWakeTasks, wakeNote, wakeSupported, wakeTimes } from './lib/wake.ts'
 
 type Events = { on(name: string, handler: (event: any) => unknown): () => void }
+type Active = { activeRuns(): unknown[] }
 type Upcoming = { upcoming(now?: Date): Promise<Array<{ at: string }>>; activeIds(): string[] }
 
 declare module '@auto-mas/plugin-sdk/server/database' {
@@ -19,6 +21,11 @@ declare module '@auto-mas/plugin-sdk/server/database' {
 const Config = Schema.object({
   width: Schema.natural().min(640).max(3840).default(1920).description('分身桌面宽度。'),
   height: Schema.natural().min(480).max(2160).default(1080).description('分身桌面高度。游戏脚本大多要求 1920×1080。修改后注销分身再连接即可生效。'),
+  afterTasks: Schema.union([
+    Schema.const('keep').description('保持连接'),
+    Schema.const('disconnect').description('断开分身（保留其中的程序）'),
+    Schema.const('logoff').description('注销分身（关闭其中的所有程序）'),
+  ]).default('keep').description('全部任务结束后：一分钟内没有新任务时如何处理分身。只处理由任务自动连接的分身，手动打开过预览的保持连接。注销也会关闭设为「从不关闭」的游戏。'),
   preventSleep: Schema.boolean().default(true).description('队列运行期间阻止系统睡眠。Windows 为主，macOS 与 Linux 尽力支持。'),
   wake: Schema.boolean().default(false).description(`在定时队列开始前自动唤醒电脑（通过 Windows 任务计划程序）。仅限 Windows。${wakeNote}`),
   wakeLeadMinutes: Schema.natural().min(1).max(60).default(5).description('提前多少分钟唤醒。'),
@@ -37,6 +44,19 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
           log: message => ctx.logger('desktop-session').info(message), changed: publish })
         ctx.effect(() => () => countdown.cancel('插件已卸载'))
         const events = ctx as unknown as Events
+        const { afterTasks } = config
+        if (afterTasks !== 'keep') {
+          // Workflows run scripts without a queue, so both the scheduler and the runner have to be idle.
+          const idle = new IdleTimer(60_000, () => ((ctx.get('mas.scheduler') as Upcoming | undefined)?.activeIds().length ?? 0) > 0
+            || ((ctx.get('mas.runner') as Active | undefined)?.activeRuns().length ?? 0) > 0, () => {
+            const label = afterTasks === 'logoff' ? '注销' : '断开'
+            void session.endAutomatic(afterTasks).then(ended => { if (ended) ctx.logger('desktop-session').info(`全部任务已结束，已${label}桌面分身`) },
+              error => ctx.logger('desktop-session').warn(`${label}桌面分身失败：${error instanceof Error ? error.message : String(error)}`))
+          })
+          ctx.effect(() => () => idle.stop())
+          events.on('mas/run-finished', () => idle.restart())
+          events.on('mas/scheduler-idle', () => idle.restart())
+        }
         let release: (() => void) | undefined
         const hold = () => { if (config.preventSleep && !release) release = keepAwake() }
         const letGo = () => { release?.(); release = undefined }

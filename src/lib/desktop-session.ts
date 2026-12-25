@@ -52,6 +52,9 @@ export class WindowsDesktopSession implements DesktopSession {
   private closed = false
   // Set while the application itself ends the connection.
   private stopping = false
+  // Only a session that a task connected is ended after the tasks. One opened by hand may still be in use.
+  private automatic = false
+  private ending?: Promise<void>
   private lastError = ''
   private step = ''
   private credential = ''
@@ -92,7 +95,8 @@ export class WindowsDesktopSession implements DesktopSession {
   async open(signal: AbortSignal) {
     this.requireWindows()
     signal.throwIfAborted()
-    if (this.connected) return
+    if (this.connected && !this.ending) return
+    if (!this.connection) this.automatic = true
     const aborted = Promise.withResolvers<never>()
     const abort = () => aborted.reject(signal.reason)
     signal.addEventListener('abort', abort, { once: true })
@@ -181,6 +185,7 @@ export class WindowsDesktopSession implements DesktopSession {
     if (this.step) throw new Error('桌面分身正在开通')
     this.requireWindows()
     this.lastError = ''
+    this.automatic = false
     try {
       this.progress('正在检查环境')
       const state = await this.check()
@@ -277,12 +282,15 @@ export class WindowsDesktopSession implements DesktopSession {
   /** Connects and shows the preview. An open preview comes back to the front. */
   async connect() {
     this.requireWindows()
+    this.automatic = false
+    await this.ending
     const shown = !this.viewer && !this.connection
     await this.connectWith(false)
     if (!shown) this.viewer?.send('show')
   }
 
   private connectWith(background: boolean): Promise<void> {
+    if (this.ending) return this.ending.then(() => this.connectWith(background))
     if (this.connected) return Promise.resolve()
     if (this.connection) return this.connection
     const attempt = async () => {
@@ -352,6 +360,15 @@ export class WindowsDesktopSession implements DesktopSession {
       await helper.stopped.catch(() => {})
       throw error
     } finally { clearTimeout(timeout) }
+  }
+
+  /** Ends a session that a task connected. A task starting meanwhile waits for the end and connects again. */
+  async endAutomatic(action: 'disconnect' | 'logoff'): Promise<boolean> {
+    if (!this.connected || !this.automatic || this.running || this.ending || this.closed) return false
+    const work = action === 'logoff' ? this.logoff() : this.disconnect()
+    this.ending = work.catch(() => {}).finally(() => { this.ending = undefined })
+    await work
+    return true
   }
 
   async disconnect() {
