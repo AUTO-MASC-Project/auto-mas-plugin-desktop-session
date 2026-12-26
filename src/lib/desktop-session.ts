@@ -24,6 +24,10 @@ type AgentRequest = { op: 'start' | 'list' | 'open'; command: string; args?: str
 
 export type CheckItem = { label: string; ok: boolean; repairable: boolean; detail: string }
 
+/**
+ * Windows only: a child session is a Windows feature without a counterpart elsewhere. On other systems every method that needs the
+ * session throws, and only `deferStartup`, `waiting` and `cancelWaiting` answer that nothing is waiting.
+ */
 export interface DesktopSession {
   ready(script: Script): void
   open(signal: AbortSignal): Promise<void>
@@ -38,6 +42,7 @@ export interface DesktopSession {
 
 const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 
+/** Windows only, see DesktopSession. Every public method that needs the session starts with `requireWindows`. */
 export class WindowsDesktopSession implements DesktopSession {
   private directory?: Promise<string>
   private viewer?: Handle
@@ -142,6 +147,7 @@ export class WindowsDesktopSession implements DesktopSession {
   }
 
   // With a saved password the run connects by itself. Otherwise it waits for someone to finish the setup.
+  // Outside Windows nothing is deferred, so the run starts at once and `ready` reports the reason.
   deferStartup(id: string, resume: () => void, fail: (reason: string) => void): (() => void) | undefined {
     if (process.platform !== 'win32' || this.closed || this.connected || this.waitingStart || this.usable()) return undefined
     const pending: WaitingStart = { id, controller: new AbortController(), resume, fail }
@@ -408,6 +414,7 @@ export class WindowsDesktopSession implements DesktopSession {
   }
 
   async disconnect() {
+    this.requireWindows()
     if (this.running) throw new Error('请先停止正在桌面分身执行的任务')
     this.stopping = true
     if (this.waitingStart) this.cancelWaiting(this.waitingStart.id)
@@ -435,6 +442,7 @@ export class WindowsDesktopSession implements DesktopSession {
 
   /** The target access of a run, with programs started and looked up inside the session. */
   host(base: EnvironmentHost): EnvironmentHost {
+    this.requireWindows()
     const alive = (pid: number) => {
       try { process.kill(pid, 0); return true }
       catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
@@ -519,6 +527,7 @@ export class WindowsDesktopSession implements DesktopSession {
   }
 
   async launchProcess(payload: RunProcessInput, { signal, log, started }: RunOptions) {
+    this.requireWindows()
     if (!this.connected || !this.sessionId || this.closed) throw new Error('当前应用的 Windows 桌面分身已断开')
     signal.throwIfAborted()
     if (!payload.command) throw new Error('请配置可执行文件')
@@ -557,7 +566,7 @@ export class WindowsDesktopSession implements DesktopSession {
   }
 
   private requireWindows() {
-    if (process.platform !== 'win32') throw new Error('Windows 桌面分身仅适用于 Windows')
+    if (process.platform !== 'win32') throw new Error(`Windows 桌面分身仅支持 Windows，当前系统为 ${process.platform}`)
     if (this.closed) throw new Error('Windows 桌面分身正在停止')
   }
 

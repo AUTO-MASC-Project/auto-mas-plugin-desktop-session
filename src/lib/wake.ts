@@ -7,6 +7,7 @@ import { join } from 'node:path'
 const folder = '\\AUTO-MASC\\Wake'
 const maxTasks = 5
 
+/** Windows only. `syncWakeTasks` throws elsewhere. */
 export const wakeSupported = (platform: NodeJS.Platform = process.platform) => platform === 'win32'
 export const wakeNote = 'Linux 与 macOS 唤醒电脑需要 root 权限（rtcwake / pmset schedule），本插件不做，请改用系统自带的计划唤醒。'
 
@@ -80,9 +81,10 @@ export async function clearWakeTasks() { if (wakeSupported()) await syncWakeTask
 
 /**
  * Keeps the machine from sleeping while queues run. Windows asks for it through a helper that holds the execution
- * state for as long as it lives, macOS uses caffeinate, Linux uses systemd-inhibit. Release by calling the returned function.
+ * state for as long as it lives, macOS uses caffeinate, Linux uses systemd-inhibit. macOS and Linux are best effort and not exercised.
+ * `failed` is called when the helper is missing or ends early, because sleep is then allowed. Release by calling the returned function.
  */
-export function keepAwake(platform: NodeJS.Platform = process.platform): (() => void) | undefined {
+export function keepAwake(failed: (reason: string) => void, platform: NodeJS.Platform = process.platform): () => void {
   let child: ChildProcess
   if (platform === 'win32') {
     // ES_CONTINUOUS | ES_SYSTEM_REQUIRED, held by the thread that set it, so the helper loops forever.
@@ -91,6 +93,9 @@ export function keepAwake(platform: NodeJS.Platform = process.platform): (() => 
     child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, stdio: 'ignore' })
   } else if (platform === 'darwin') child = spawn('caffeinate', ['-i'], { stdio: 'ignore' })
   else child = spawn('systemd-inhibit', ['--what=sleep', '--who=AUTO-MASC', '--why=queue running', 'sleep', 'infinity'], { stdio: 'ignore' })
-  child.once('error', () => { /* the helper is missing, sleep simply stays allowed */ })
-  return () => { child.kill() }
+  let done = false
+  const fail = (reason: string) => { if (!done) { done = true; failed(reason) } }
+  child.once('error', error => fail(error.message))
+  child.once('close', code => fail(`${child.spawnfile} 提前退出（${code}）`))
+  return () => { done = true; child.kill() }
 }

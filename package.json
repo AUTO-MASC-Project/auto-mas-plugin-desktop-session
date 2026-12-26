@@ -30,13 +30,13 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "AUTO-MAS Windows desktop child-session integration",
+  "description": "AUTO-MAS Windows desktop child-session integration (Windows only)",
   "mas": {
     "hidden": false,
     "category": "core",
     "description": {
-      "zh": "在独立的 Windows 桌面子会话中运行托管",
-      "en": "Run managed tasks in a separate Windows desktop session"
+      "zh": "在独立的 Windows 桌面子会话中运行托管（仅支持 Windows）",
+      "en": "Run managed tasks in a separate Windows desktop session (Windows only)"
     }
   },
   "autoMas": {

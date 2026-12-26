@@ -33,13 +33,18 @@ const Config = Schema.object({
 
 export default function createFeature({ files, publish }: FeatureRuntime): Feature {
   return {
-    id: 'desktop-session', name: 'Windows 桌面分身', description: '在独立的 Windows 桌面中运行游戏和脚本，不占用主桌面的鼠标、键盘和焦点。',
+    id: 'desktop-session', name: 'Windows 桌面分身', description: '在独立的 Windows 桌面中运行游戏和脚本，不占用主桌面的鼠标、键盘和焦点。桌面分身和定时唤醒仅支持 Windows。',
     component: {
       Config, inject: ['mas.ui', 'mas.database'], provide: ['mas.desktop-session'], async apply(ctx: Context, config: ReturnType<typeof Config>) {
         const session = new WindowsDesktopSession(files.forPlugin('desktop-session'), config, publish)
         await session.load()
         ctx.provide('mas.desktop-session', session)
         ctx.effect(() => () => session.close())
+        // The power actions still work elsewhere, so the plugin loads and says what does not.
+        if (process.platform !== 'win32') {
+          ctx.logger('desktop-session').warn(`桌面分身仅支持 Windows，当前系统为 ${process.platform}：执行位置为桌面分身的任务会报错`)
+          if (config.wake) ctx.logger('desktop-session').warn(`定时唤醒仅支持 Windows，设置不会生效。${wakeNote}`)
+        }
         const countdown = new PowerCountdown({ busy: () => ((ctx.get('mas.scheduler') as Upcoming | undefined)?.activeIds().length ?? 0) > 0,
           log: message => ctx.logger('desktop-session').info(message), changed: publish })
         ctx.effect(() => () => countdown.cancel('插件已卸载'))
@@ -58,7 +63,7 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
           events.on('mas/scheduler-idle', () => idle.restart())
         }
         let release: (() => void) | undefined
-        const hold = () => { if (config.preventSleep && !release) release = keepAwake() }
+        const hold = () => { if (config.preventSleep && !release) release = keepAwake(reason => ctx.logger('desktop-session').warn(`无法阻止系统睡眠：${reason}`)) }
         const letGo = () => { release?.(); release = undefined }
         ctx.effect(() => letGo)
         // A run starting means the machine is busy again: no countdown, and sleep stays off until everything is idle.
@@ -128,7 +133,7 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
         ui(ctx).panel(ctx, 'desktop-session', [{ type: 'metrics', title: 'Windows 桌面分身', query: 'desktop-session.status' }, ...actions], {
           'desktop-session.status': () => {
             const state = session.status()
-            const mode = !state.supported ? '仅适用于 Windows' : state.step ? '正在开通' : state.connected ? '已连接' : state.opening ? '正在连接' : '未连接'
+            const mode = !state.supported ? '仅支持 Windows' : state.step ? '正在开通' : state.connected ? '已连接' : state.opening ? '正在连接' : '未连接'
             const password = { missing: '未保存', rejected: '已失效', saved: '已保存' }[state.password]
             return [{ label: '分身连接', value: mode, detail: state.step || state.error || (!state.connected && state.password === 'saved' ? '任务开始时自动连接' : undefined) },
               ...(state.supported ? [{ label: 'Windows 密码', value: password, detail: state.password === 'rejected' ? '请重新验证密码' : undefined }] : []),
