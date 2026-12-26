@@ -77,17 +77,29 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
           const delay = Number(values?.afterAccomplishDelay ?? 60)
           countdown.request(action as PowerAction, Number.isFinite(delay) ? Math.max(0, Math.min(3600, delay)) : 60)
         })
-        async function syncWake() {
-          const scheduler = ctx.get('mas.scheduler') as Upcoming | undefined
-          if (!config.wake || !scheduler) return
-          try { await syncWakeTasks(wakeTimes((await scheduler.upcoming()).map(item => item.at), new Date(), config.wakeLeadMinutes)) }
-          catch (error) { ctx.logger('desktop-session').warn(`同步唤醒任务失败：${error instanceof Error ? error.message : String(error)}`) }
+        // 同步要多次调用系统计划任务，依次执行，停用时才能在最后一次结束后清理。
+        let syncing: Promise<void> = Promise.resolve()
+        let stopped = false
+        function syncWake() {
+          return syncing = syncing.then(async () => {
+            if (stopped) return
+            const scheduler = ctx.get('mas.scheduler') as Upcoming | undefined
+            if (!config.wake || !scheduler) return
+            try { await syncWakeTasks(wakeTimes((await scheduler.upcoming()).map(item => item.at), new Date(), config.wakeLeadMinutes)) }
+            catch (error) { ctx.logger('desktop-session').warn(`同步唤醒任务失败：${error instanceof Error ? error.message : String(error)}`) }
+          })
         }
         if (config.wake && wakeSupported()) {
           void syncWake()
           const timer = setInterval(() => void syncWake(), 15 * 60_000)
           timer.unref()
-          ctx.effect(() => () => { clearInterval(timer); void clearWakeTasks().catch(() => {}) })
+          // 等清理做完再返回，热重载时才不会删掉新实例刚创建的任务。
+          ctx.effect(() => async () => {
+            stopped = true
+            clearInterval(timer)
+            await syncing
+            await clearWakeTasks().catch(() => {})
+          })
         }
         // Where the queue editor exists, let each queue choose what happens to the machine afterwards.
         ctx.inject(['mas.queue-extensions'], scope => {
