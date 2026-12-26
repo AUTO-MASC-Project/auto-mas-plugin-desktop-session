@@ -104,7 +104,8 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
           { type: 'form' as const, title: '预览窗口', text: '关闭或最小化预览窗口后，分身继续在后台运行。', action: 'desktop-session.connect', submitLabel: '打开预览', fields: [] },
           { type: 'form' as const, title: '断开分身', text: '分身内的程序保留，但画面停止更新。', action: 'desktop-session.disconnect', submitLabel: '断开连接', fields: [] },
           { type: 'form' as const, title: '注销分身', action: 'desktop-session.logoff', submitLabel: '注销桌面分身',
-            fields: [{ key: 'confirmed', label: '关闭该分身内的程序并注销', kind: 'boolean' as const }] },
+            fields: [{ key: 'confirmed', label: '关闭该分身内的程序并注销', kind: 'boolean' as const },
+              { key: 'foreign', label: '分身由其他程序创建时也注销', kind: 'boolean' as const }] },
           { type: 'form' as const, title: 'Windows 密码', text: '修改过 Windows 密码后，在这里重新验证。', action: 'desktop-session.password', submitLabel: '重新验证密码', fields: [] },
           { type: 'form' as const, title: '停用', text: '删除保存的密码，并恢复开通前的系统设置。', action: 'desktop-session.restore', submitLabel: '停用桌面分身',
             fields: [{ key: 'confirmed', label: '删除密码并恢复系统设置', kind: 'boolean' as const }] },
@@ -148,7 +149,7 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
           'desktop-session.disconnect': () => session.disconnect(),
           'desktop-session.logoff': input => {
             if (input.confirmed !== true) throw new Error('请确认注销桌面分身')
-            return session.logoff()
+            return session.logoff(input.foreign === true)
           },
         })
       },

@@ -197,6 +197,15 @@ public static class MasChildDesktop {
         try { return bytes == sizeof(int) && Marshal.ReadInt32(data) == 0; }
         finally { WTSFreeMemory(data); }
     }
+    // Windows reuses session ids, so the sign-in time tells two sessions apart. It stays the same when a session reconnects.
+    public static string Logon(uint id) {
+        IntPtr data;
+        uint bytes;
+        if (id == 0 || !WTSQuerySessionInformation(IntPtr.Zero, id, 24, out data, out bytes)) return "0";
+        // LogonTime of WTSINFOW.
+        try { return bytes >= 216 ? Marshal.ReadInt64(data, 200).ToString() : "0"; }
+        finally { WTSFreeMemory(data); }
+    }
     static bool SameUser(uint id) {
         var user = SessionName(id, 5);
         var domain = SessionName(id, 7);
@@ -321,6 +330,7 @@ public static class MasChildDesktop {
                     rdp.AdvancedSettings7.ClearTextPassword = password;
                     if (Child() != expected) throw new InvalidOperationException("桌面分身已由其他程序打开。");
                     rdp.Connect();
+                    Send(Console.Out, new { type = "connecting" });
                     began = DateTime.UtcNow;
                     clock.Start();
                 } catch (Exception error) { fail(error.Message); }
@@ -338,7 +348,7 @@ public static class MasChildDesktop {
                     if (state == 1 && id != 0 && Active(id) && SameUser(id)) {
                         if (connected) return;
                         if (expected != 0 && id != expected) throw new InvalidOperationException("桌面分身会话已变化。");
-                        Send(Console.Out, new { type = "connected", sessionId = id });
+                        Send(Console.Out, new { type = "connected", sessionId = id, logon = Logon(id) });
                         connected = true;
                         return;
                     }
@@ -411,7 +421,7 @@ public static class MasChildDesktop {
             // Open handles keep Windows from reusing the ids of started programs.
             var started = new List<Process>();
             new Thread(DismissShellError) { IsBackground = true }.Start();
-            Send(writer, new { type = "started" });
+            Send(writer, new { type = "started", logon = Logon((uint)Process.GetCurrentProcess().SessionId) });
             try {
                 string line;
                 while ((line = reader.ReadLine()) != null && line != "stop") {
@@ -646,7 +656,7 @@ try {
         'inspect' {
             $child = [MasChildDesktop]::Child()
             $enabled = [MasChildDesktop]::Enabled()
-            $result = @{ type = 'status'; sessionId = $child; enabled = $enabled; active = ($child -ne 0 -and [MasChildDesktop]::Active($child)); parentId = [Diagnostics.Process]::GetCurrentProcess().SessionId }
+            $result = @{ type = 'status'; sessionId = $child; enabled = $enabled; active = ($child -ne 0 -and [MasChildDesktop]::Active($child)); logon = [MasChildDesktop]::Logon($child); parentId = [Diagnostics.Process]::GetCurrentProcess().SessionId }
             [Console]::WriteLine(($result | ConvertTo-Json -Compress))
         }
         'viewer' {

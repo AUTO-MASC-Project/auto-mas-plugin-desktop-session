@@ -12,11 +12,12 @@ import type { RunOptions, RunProcessInput } from '@auto-mas/plugin-sdk/server/ru
 
 type Config = { width: number; height: number }
 type Mode = 'inspect' | 'check' | 'credential' | 'viewer' | 'logoff' | 'launcher' | 'agent'
-type NativeMessage = { type?: string; message?: string; sessionId?: number; active?: boolean; enabled?: boolean; parentId?: number; line?: string; code?: number
+type NativeMessage = { type?: string; message?: string; sessionId?: number; active?: boolean; enabled?: boolean; logon?: string; parentId?: number; line?: string; code?: number
   id?: number; value?: unknown; error?: string | null }
 type Snapshot = { edition: string; build: number; x64: boolean; interactive: boolean; control: boolean; scheduler: boolean; service: string; startMode: string
   child: boolean; policyDenied: boolean; denied: boolean; localDenied: boolean; listening: boolean; exposed: boolean; microsoft: boolean }
 type Original = Parameters<typeof settingsScript>[1]
+type Owned = { sessionId: number; logon: string }
 type Handle = { stopped: Promise<void>; stop: () => void; send: (line: string) => void }
 type WaitingStart = { id: string; controller: AbortController; resume?: () => void; fail?: (reason: string) => void; timer?: ReturnType<typeof setTimeout> }
 type AgentRequest = { op: 'start' | 'list' | 'open'; command: string; args?: string[]; cwd?: string }
@@ -58,6 +59,9 @@ export class WindowsDesktopSession implements DesktopSession {
   private lastError = ''
   private step = ''
   private credential = ''
+  // The session this plugin created, kept on disk so that a restarted application still recognizes it.
+  private marker = ''
+  private owned?: Owned
   private saved = false
   // A password Windows refused is not tried again: repeated failures lock the account.
   private rejected = false
@@ -75,6 +79,29 @@ export class WindowsDesktopSession implements DesktopSession {
   async load() {
     this.credential = join(await this.files.data(), 'credential.json')
     this.saved = existsSync(this.credential)
+    this.marker = join(await this.files.data(), 'session.json')
+    try {
+      const { sessionId, logon } = JSON.parse(await readFile(this.marker, 'utf8')) as Owned
+      this.owned = { sessionId, logon }
+    } catch { this.owned = undefined }
+  }
+
+  private async claim(owned: Owned | undefined) {
+    this.owned = owned
+    if (owned) await writeFile(this.marker, JSON.stringify(owned), { mode: 0o600 })
+    else await rm(this.marker, { force: true })
+  }
+
+  /** Windows has one child session for everyone. Only the one created here may be taken over or logged off. */
+  private owns(state: NativeMessage) {
+    return !!state.sessionId && this.owned?.sessionId === state.sessionId && this.owned.logon === state.logon
+  }
+
+  private async inspect(): Promise<NativeMessage> {
+    let state: NativeMessage | undefined
+    await this.finish('inspect', 15_000, message => { if (message.type === 'status') state = message })
+    if (!state) throw new Error('无法读取 Windows 桌面分身的状态')
+    return state
   }
 
   status() {
@@ -233,7 +260,7 @@ export class WindowsDesktopSession implements DesktopSession {
   async restoreSettings() {
     this.requireWindows()
     const file = join(await this.files.data(), 'original-settings.json')
-    if (this.sessionId || this.viewer) throw new Error('请先注销桌面分身')
+    if (this.viewer || (await this.inspect()).sessionId) throw new Error('请先注销桌面分身')
     // Nothing was changed when every setting was already right.
     if (!existsSync(file)) return
     const original = JSON.parse(await readFile(file, 'utf8')) as Original
@@ -321,18 +348,20 @@ export class WindowsDesktopSession implements DesktopSession {
   }
 
   private async openViewer(background: boolean) {
-    let snapshot: NativeMessage | undefined
-    await this.finish('inspect', 15_000, message => { if (message.type === 'status') snapshot = message })
-    if (!snapshot?.parentId) throw new Error('请从 Windows 交互式桌面使用桌面分身')
+    const snapshot = await this.inspect()
+    if (!snapshot.parentId) throw new Error('请从 Windows 交互式桌面使用桌面分身')
     if (!snapshot.enabled) throw new Error('Windows 尚未启用子会话，请点击「开通桌面分身」')
-    // A session left over from an earlier run of the application is taken over. An active one belongs to another program.
-    if (snapshot.sessionId && snapshot.active) throw new Error('其他程序正在使用 Windows 桌面分身，请先关闭它')
+    // A session left over from an earlier run of the application is taken over. One of another program, such as BetterGI, is left alone.
+    if (snapshot.sessionId && snapshot.active) throw new Error('其他程序正在使用 Windows 桌面分身，请先在该程序中关闭分身')
+    if (snapshot.sessionId && !this.owns(snapshot)) throw new Error('已有其他程序创建的 Windows 桌面分身，请先在该程序中关闭分身。该程序已退出时，可在「注销分身」中注销')
     this.sessionId = snapshot.sessionId ?? 0
-    const opened = Promise.withResolvers<void>()
+    const opened = Promise.withResolvers<Owned>()
+    let connecting = false
     const helper = await this.launch('viewer', this.sessionId, message => {
+      if (message.type === 'connecting') connecting = true
       if (message.type === 'connected' && message.sessionId) {
         this.sessionId = message.sessionId
-        opened.resolve()
+        opened.resolve({ sessionId: message.sessionId, logon: message.logon ?? '0' })
       }
       if (message.type === 'rejected') this.rejected = true
     }, { credential: this.credential, width: this.config.width, height: this.config.height, background })
@@ -351,13 +380,20 @@ export class WindowsDesktopSession implements DesktopSession {
       if (lost && this.running && this.usable()) void this.connectWith(true).catch(() => {})
     })
     try {
-      await opened.promise
+      await this.claim(await opened.promise)
       await this.agentHandle()
+      // Windows may set the sign-in time only after the connection is up. The agent runs once the sign-in is complete.
+      await this.claim(this.owned)
       this.connected = true
       this.publish()
     } catch (error) {
       helper.stop()
       await helper.stopped.catch(() => {})
+      // A sign-in that failed halfway can leave a session behind. The next attempt has to recognize it.
+      if (connecting && !snapshot.sessionId && !this.closed) {
+        const left = await this.inspect().catch(() => undefined)
+        if (left?.sessionId && !left.active) await this.claim({ sessionId: left.sessionId, logon: left.logon ?? '0' })
+      }
       throw error
     } finally { clearTimeout(timeout) }
   }
@@ -382,14 +418,18 @@ export class WindowsDesktopSession implements DesktopSession {
     await this.viewer?.stopped.catch(() => {})
   }
 
-  async logoff() {
+  /** `foreign` also ends a session of another program, which only the user may ask for. */
+  async logoff(foreign = false) {
     this.requireWindows()
     await this.disconnect()
-    let sessionId = this.sessionId
-    if (!sessionId) await this.finish('inspect', 15_000, message => { if (message.type === 'status') sessionId = message.sessionId ?? 0 })
-    if (!sessionId) throw new Error('当前没有可注销的桌面分身')
-    await this.finish('logoff', 30_000, undefined, undefined, sessionId)
+    const state = await this.inspect()
+    if (state.sessionId) {
+      if (!foreign && !this.owns(state)) throw new Error('当前的桌面分身由其他程序创建，请在该程序中关闭。该程序已退出时，请勾选「分身由其他程序创建时也注销」')
+      await this.finish('logoff', 30_000, undefined, undefined, state.sessionId)
+    }
     this.sessionId = 0
+    await this.claim(undefined)
+    if (!state.sessionId) throw new Error('当前没有可注销的桌面分身')
     this.publish()
   }
 
@@ -437,7 +477,10 @@ export class WindowsDesktopSession implements DesktopSession {
     if (this.agent) return this.agent
     const opened = Promise.withResolvers<void>()
     const agent = this.launch('agent', this.sessionId, message => {
-      if (message.type === 'started') opened.resolve()
+      if (message.type === 'started') {
+        if (message.logon) this.owned = { sessionId: this.sessionId, logon: message.logon }
+        opened.resolve()
+      }
       if (message.type !== 'reply' || !message.id) return
       const pending = this.requests.get(message.id)
       if (message.error) pending?.reject(new Error(message.error))
