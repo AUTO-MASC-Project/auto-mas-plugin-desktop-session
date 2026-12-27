@@ -474,9 +474,9 @@ export class WindowsDesktopSession implements DesktopSession {
         return rows.filter(row => (byName ? basename(row.image).toLowerCase() : canonical(row.image)) === wanted)
           .map(({ pid, windowHandle }) => ({ pid, windowHandle }))
       },
-      openStarward: async (uri, signal) => {
+      openUrl: async (url, signal) => {
         signal.throwIfAborted()
-        await this.request({ op: 'open', command: uri })
+        await this.request({ op: 'open', command: url })
       },
     }
   }
