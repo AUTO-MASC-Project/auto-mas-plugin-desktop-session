@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "AUTO-MAS Windows desktop child-session integration (Windows only)",
+  "description": "MASzuran Windows desktop child-session integration (Windows only)",
   "mas": {
     "hidden": false,
     "category": "core",

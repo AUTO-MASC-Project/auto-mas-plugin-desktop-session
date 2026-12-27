@@ -114,7 +114,7 @@ export default function createFeature({ files, publish, schtasks: run = schtasks
           scope.effect(() => registry.register('desktop-session', fields))
         })
         const actions = process.platform === 'win32' ? [
-          { type: 'form' as const, title: '首次使用', text: '在运行 AUTO-MASC 的电脑上操作：确认一次 Windows 管理员提示，再输入一次 Windows 密码。密码验证后加密保存在本机，之后的任务自动登录分身。',
+          { type: 'form' as const, title: '首次使用', text: '在运行 MASzuran 的电脑上操作：确认一次 Windows 管理员提示，再输入一次 Windows 密码。密码验证后加密保存在本机，之后的任务自动登录分身。',
             action: 'desktop-session.setup', submitLabel: '开通桌面分身', fields: [] },
           { type: 'table' as const, title: '环境检查', query: 'desktop-session.checks',
             columns: [{ key: 'label', label: '项目' }, { key: 'state', label: '结果' }, { key: 'detail', label: '说明' }] },
