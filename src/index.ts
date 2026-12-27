@@ -6,7 +6,7 @@ import type { QueueExtensionField, QueueExtensions } from '@auto-mas/plugin-sdk/
 import type {} from '@auto-mas/plugin-sdk/server/database'
 import { PowerCountdown, powerActions, powerLabels, powerSupported, type PowerAction } from './lib/power.ts'
 import { IdleTimer } from './lib/idle.ts'
-import { clearWakeTasks, keepAwake, syncWakeTasks, wakeNote, wakeSupported, wakeTimes } from './lib/wake.ts'
+import { clearWakeTasks, keepAwake, schtasks, syncWakeTasks, wakeNote, wakeSupported, wakeTimes, type Schtasks } from './lib/wake.ts'
 
 type Events = { on(name: string, handler: (event: any) => unknown): () => void }
 type Active = { activeRuns(): unknown[] }
@@ -31,7 +31,8 @@ const Config = Schema.object({
   wakeLeadMinutes: Schema.natural().min(1).max(60).default(5).description('提前多少分钟唤醒。'),
 })
 
-export default function createFeature({ files, publish }: FeatureRuntime): Feature {
+/** The host never sets `schtasks`. Tests pass their own, so that no real Windows task is created or deleted. */
+export default function createFeature({ files, publish, schtasks: run = schtasks }: FeatureRuntime & { schtasks?: Schtasks }): Feature {
   return {
     id: 'desktop-session', name: 'Windows 桌面分身', description: '在独立的 Windows 桌面中运行游戏和脚本，不占用主桌面的鼠标、键盘和焦点。桌面分身和定时唤醒仅支持 Windows。',
     component: {
@@ -85,7 +86,7 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
             if (stopped) return
             const scheduler = ctx.get('mas.scheduler') as Upcoming | undefined
             if (!config.wake || !scheduler) return
-            try { await syncWakeTasks(wakeTimes((await scheduler.upcoming()).map(item => item.at), new Date(), config.wakeLeadMinutes)) }
+            try { await syncWakeTasks(wakeTimes((await scheduler.upcoming()).map(item => item.at), new Date(), config.wakeLeadMinutes), run) }
             catch (error) { ctx.logger('desktop-session').warn(`同步唤醒任务失败：${error instanceof Error ? error.message : String(error)}`) }
           })
         }
@@ -98,7 +99,7 @@ export default function createFeature({ files, publish }: FeatureRuntime): Featu
             stopped = true
             clearInterval(timer)
             await syncing
-            await clearWakeTasks().catch(() => {})
+            await clearWakeTasks(run).catch(error => ctx.logger('desktop-session').warn(`清理唤醒任务失败：${error instanceof Error ? error.message : String(error)}`))
           })
         }
         // Where the queue editor exists, let each queue choose what happens to the machine afterwards.
