@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "MASzuran Windows desktop child-session integration (Windows only)",
+  "description": "MASuzuran Windows desktop child-session integration (Windows only)",
   "mas": {
     "hidden": false,
     "category": "core",

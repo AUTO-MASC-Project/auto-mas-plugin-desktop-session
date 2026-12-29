@@ -18,12 +18,12 @@
 ## 使用条件
 
 - Windows 专业版、企业版或教育版（x64）。家庭版不提供远程桌面服务。
-- MASzuran 从已登录的桌面启动，不作为系统服务运行。
+- MASuzuran 从已登录的桌面启动，不作为系统服务运行。
 - 知道当前 Windows 账户的密码。微软账户使用网页登录的密码，PIN 和 Windows Hello 不能用于登录分身。
 
 ## 开通
 
-1. 在运行 MASzuran 的电脑上打开「Windows 桌面分身」，点击「开通桌面分身」。
+1. 在运行 MASuzuran 的电脑上打开「Windows 桌面分身」，点击「开通桌面分身」。
 2. 需要修改系统设置时，在 Windows 弹出的管理员提示中选择「是」。
 3. 在弹出的窗口中输入一次 Windows 密码。
 
@@ -62,20 +62,20 @@ Windows 只允许每个登录会话有一个分身，BetterGI 等程序也会创
 
 - 其他程序的分身存在时，任务报错并提示先在该程序中关闭分身，不会借用或注销它。
 - 创建分身的程序已经退出、分身却留了下来时，可在「注销分身」中勾选「分身由其他程序创建时也注销」。
-- 需要在分身中运行 BetterGI 时，由 MASzuran 打开分身即可，不要再打开 BetterGI 自带的分身。
+- 需要在分身中运行 BetterGI 时，由 MASuzuran 打开分身即可，不要再打开 BetterGI 自带的分身。
 
 ## 注意事项
 
 - 预览窗口可以关闭或最小化，分身会继续在后台运行。点击「断开连接」后画面停止更新，依赖截图的脚本无法工作。
 - 分身使用同一个 Windows 账户，首次登录时开机自启的程序会在分身中再启动一份。
 - 分身中的声音会在主桌面播放。
-- 同一个游戏不能同时在主桌面和分身中由 MASzuran 运行。部分脚本会按进程名结束旧进程，主桌面上的同名程序也会被关闭。
-- 需要管理员权限的游戏或脚本，请以管理员身份运行 MASzuran。
+- 同一个游戏不能同时在主桌面和分身中由 MASuzuran 运行。部分脚本会按进程名结束旧进程，主桌面上的同名程序也会被关闭。
+- 需要管理员权限的游戏或脚本，请以管理员身份运行 MASuzuran。
 - 个别游戏的反作弊可能拒绝在远程会话中运行，请先手动确认。
 - 密码经 Windows 数据保护接口（DPAPI）加密，只能由本机的当前 Windows 账户解密。以该账户运行的程序也有能力解密，请只在可信的电脑上开通。
 
 ## 开发
 
-在本仓运行 `corepack yarn install --immutable`、`corepack yarn typecheck` 和 `corepack yarn build`。将本仓作为 `desktop-session` 的官方开发工作区登记到 MASzuran，即可在「插件配置 → 加载插件」中使用。
+在本仓运行 `corepack yarn install --immutable`、`corepack yarn typecheck` 和 `corepack yarn build`。将本仓作为 `desktop-session` 的官方开发工作区登记到 MASuzuran，即可在「插件配置 → 加载插件」中使用。
 
 源码取自 [AUTO-MAS-Cordis-Devices](https://github.com/AUTO-MAS-Project/AUTO-MAS-Cordis-Devices/tree/a31adbc405f99516f06d4f8f204d84ded955c353/plugins/desktop-session)，本仓独立维护。

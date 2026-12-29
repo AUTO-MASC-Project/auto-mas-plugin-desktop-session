@@ -269,7 +269,7 @@ public static class MasChildDesktop {
             throw new InvalidOperationException("保存的 Windows 密码无法登录（" + code + "），请重新验证密码。");
         }
         if (!AtlAxWinInit()) throw new InvalidOperationException("无法初始化 Windows RDP ActiveX。");
-        using (var form = new PreviewForm(background) { Text = "MASzuran 桌面分身（关闭或最小化后继续在后台运行）", ClientSize = Fit(width, height), StartPosition = FormStartPosition.CenterScreen })
+        using (var form = new PreviewForm(background) { Text = "MASuzuran 桌面分身（关闭或最小化后继续在后台运行）", ClientSize = Fit(width, height), StartPosition = FormStartPosition.CenterScreen })
         using (var host = new Panel { Dock = DockStyle.Fill })
         using (var clock = new System.Windows.Forms.Timer { Interval = 250 }) {
             form.Controls.Add(host);
@@ -439,7 +439,7 @@ public static class MasChildDesktop {
                             using (Process.Start(new ProcessStartInfo(request.command) { UseShellExecute = true })) {}
                         } else throw new InvalidOperationException("未知的分身请求。");
                     } catch (Win32Exception error) {
-                        failure = error.NativeErrorCode == 740 ? "该程序需要管理员权限，请以管理员身份运行 MASzuran。" : error.Message;
+                        failure = error.NativeErrorCode == 740 ? "该程序需要管理员权限，请以管理员身份运行 MASuzuran。" : error.Message;
                     } catch (Exception error) { failure = error.Message; }
                     Send(writer, new { type = "reply", id = request.id, value = value, error = failure });
                 }
@@ -713,7 +713,7 @@ try {
                 if ($mail) { $account = 'MicrosoftAccount\' + $mail }
             }
             $script:saved = $false
-            $form = New-Object Windows.Forms.Form -Property @{ Text = 'MASzuran 桌面分身 - 验证 Windows 密码'; ClientSize = '440,250'; StartPosition = 'CenterScreen'; FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false; TopMost = $true; Font = (New-Object Drawing.Font 'Microsoft YaHei UI', 9) }
+            $form = New-Object Windows.Forms.Form -Property @{ Text = 'MASuzuran 桌面分身 - 验证 Windows 密码'; ClientSize = '440,250'; StartPosition = 'CenterScreen'; FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false; TopMost = $true; Font = (New-Object Drawing.Font 'Microsoft YaHei UI', 9) }
             $tip = New-Object Windows.Forms.Label -Property @{ Location = '16,12'; Size = '408,40'; Text = '请输入当前 Windows 账户的密码（微软账户填网页登录的密码，不是 PIN）。验证通过后加密保存在本机，之后自动登录。' }
             $name = New-Object Windows.Forms.TextBox -Property @{ Location = '16,60'; Width = 408; Text = $account }
             $secret = New-Object Windows.Forms.TextBox -Property @{ Location = '16,94'; Width = 408; UseSystemPasswordChar = $true }

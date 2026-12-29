@@ -103,7 +103,7 @@ export function keepAwake(failed: (reason: string) => void, platform: NodeJS.Pla
       + '[M.K]::SetThreadExecutionState(0x80000001) | Out-Null; while ($true) { Start-Sleep -Seconds 3600 }'
     child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, stdio: 'ignore' })
   } else if (platform === 'darwin') child = spawn('caffeinate', ['-i'], { stdio: 'ignore' })
-  else child = spawn('systemd-inhibit', ['--what=sleep', '--who=MASzuran', '--why=queue running', 'sleep', 'infinity'], { stdio: 'ignore' })
+  else child = spawn('systemd-inhibit', ['--what=sleep', '--who=MASuzuran', '--why=queue running', 'sleep', 'infinity'], { stdio: 'ignore' })
   let done = false
   const fail = (reason: string) => { if (!done) { done = true; failed(reason) } }
   child.once('error', error => fail(error.message))
