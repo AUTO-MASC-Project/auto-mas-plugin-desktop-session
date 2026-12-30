@@ -76,6 +76,6 @@ Windows 只允许每个登录会话有一个分身，BetterGI 等程序也会创
 
 ## 开发
 
-在本仓运行 `corepack yarn install --immutable`、`corepack yarn typecheck` 和 `corepack yarn build`。将本仓作为 `desktop-session` 的官方开发工作区登记到 MASuzuran，即可在「插件配置 → 加载插件」中使用。
+在本仓运行 `corepack yarn install --immutable`、`corepack yarn typecheck` 和 `corepack yarn build`。将本仓作为 `desktop-session` 的官方开发工作区登记到 MASuzuran，即可在「插件管理 → 加载插件」中使用。
 
 源码取自 [AUTO-MAS-Cordis-Devices](https://github.com/AUTO-MAS-Project/AUTO-MAS-Cordis-Devices/tree/a31adbc405f99516f06d4f8f204d84ded955c353/plugins/desktop-session)，本仓独立维护。
