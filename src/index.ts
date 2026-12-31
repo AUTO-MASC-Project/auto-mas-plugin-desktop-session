@@ -113,20 +113,22 @@ export default function createFeature({ files, publish, schtasks: run = schtasks
           ]
           scope.effect(() => registry.register('desktop-session', fields))
         })
+        const tab = '状态与操作'
+        const dialog = true as const
         const actions = process.platform === 'win32' ? [
-          { type: 'form' as const, title: '首次使用', text: '在运行 MASuzuran 的电脑上操作：确认一次 Windows 管理员提示，再输入一次 Windows 密码。密码验证后加密保存在本机，之后的任务自动登录分身。',
+          { type: 'form' as const, tab, dialog, title: '开通桌面分身', text: '在运行 MASuzuran 的电脑上操作：确认一次 Windows 管理员提示，再输入一次 Windows 密码。密码验证后加密保存在本机，之后的任务自动登录分身。',
             action: 'desktop-session.setup', submitLabel: '开通桌面分身', fields: [] },
-          { type: 'table' as const, title: '环境检查', query: 'desktop-session.checks',
-            columns: [{ key: 'label', label: '项目' }, { key: 'state', label: '结果' }, { key: 'detail', label: '说明' }] },
-          { type: 'form' as const, title: '检查环境', action: 'desktop-session.check', submitLabel: '重新检查', fields: [] },
-          { type: 'form' as const, title: '预览窗口', text: '关闭或最小化预览窗口后，分身继续在后台运行。', action: 'desktop-session.connect', submitLabel: '打开预览', fields: [] },
-          { type: 'form' as const, title: '断开分身', text: '分身内的程序保留，但画面停止更新。', action: 'desktop-session.disconnect', submitLabel: '断开连接', fields: [] },
-          { type: 'form' as const, title: '注销分身', action: 'desktop-session.logoff', submitLabel: '注销桌面分身',
+          { type: 'form' as const, tab, dialog, title: '打开预览', text: '关闭或最小化预览窗口后，分身继续在后台运行。', action: 'desktop-session.connect', submitLabel: '打开预览', fields: [] },
+          { type: 'form' as const, tab, dialog, title: '断开连接', text: '分身内的程序保留，但画面停止更新。', action: 'desktop-session.disconnect', submitLabel: '断开连接', fields: [] },
+          { type: 'form' as const, tab, dialog, title: '注销分身', action: 'desktop-session.logoff', submitLabel: '注销桌面分身',
             fields: [{ key: 'confirmed', label: '关闭该分身内的程序并注销', kind: 'boolean' as const },
               { key: 'foreign', label: '分身由其他程序创建时也注销', kind: 'boolean' as const }] },
-          { type: 'form' as const, title: 'Windows 密码', text: '修改过 Windows 密码后，在这里重新验证。', action: 'desktop-session.password', submitLabel: '重新验证密码', fields: [] },
-          { type: 'form' as const, title: '停用', text: '删除保存的密码，并恢复开通前的系统设置。', action: 'desktop-session.restore', submitLabel: '停用桌面分身',
+          { type: 'form' as const, tab, dialog, title: '重新检查环境', action: 'desktop-session.check', submitLabel: '重新检查', fields: [] },
+          { type: 'form' as const, tab, dialog, title: '重新验证密码', text: '修改过 Windows 密码后，在这里重新验证。', action: 'desktop-session.password', submitLabel: '重新验证密码', fields: [] },
+          { type: 'form' as const, tab, dialog, title: '停用桌面分身', text: '删除保存的密码，并恢复开通前的系统设置。', action: 'desktop-session.restore', submitLabel: '停用桌面分身',
             fields: [{ key: 'confirmed', label: '删除密码并恢复系统设置', kind: 'boolean' as const }] },
+          { type: 'table' as const, tab, title: '环境检查', query: 'desktop-session.checks',
+            columns: [{ key: 'label', label: '项目' }, { key: 'state', label: '结果' }, { key: 'detail', label: '说明' }] },
         ] : []
         ui(ctx).panel(ctx, 'desktop-session-power', [
           { type: 'metrics', title: '电源与唤醒', query: 'desktop-session.power' },
@@ -143,7 +145,7 @@ export default function createFeature({ files, publish, schtasks: run = schtasks
             ]
           },
         }, { 'desktop-session.power-cancel': () => countdown.cancel('用户取消') })
-        ui(ctx).panel(ctx, 'desktop-session', [{ type: 'metrics', title: 'Windows 桌面分身', query: 'desktop-session.status' }, ...actions], {
+        ui(ctx).panel(ctx, 'desktop-session', [{ type: 'metrics', tab, title: 'Windows 桌面分身', query: 'desktop-session.status' }, ...actions], {
           'desktop-session.status': () => {
             const state = session.status()
             const mode = !state.supported ? '仅支持 Windows' : state.step ? '正在开通' : state.connected ? '已连接' : state.opening ? '正在连接' : '未连接'
