@@ -37,7 +37,7 @@ export default function createFeature({ files, publish, schtasks: run = schtasks
     id: 'desktop-session', name: 'Windows 桌面分身', description: '在独立的 Windows 桌面中运行游戏和脚本，不占用主桌面的鼠标、键盘和焦点。桌面分身和定时唤醒仅支持 Windows。',
     component: {
       Config, inject: ['mas.ui', 'mas.database'], provide: ['mas.desktop-session'], async apply(ctx: Context, config: ReturnType<typeof Config>) {
-        const session = new WindowsDesktopSession(files.forPlugin('desktop-session'), config, publish)
+        const session = new WindowsDesktopSession(files.forPlugin('desktop-session'), config, publish, ctx.logger('desktop-session'))
         await session.load()
         ctx.provide('mas.desktop-session', session)
         ctx.effect(() => () => session.close())
@@ -47,7 +47,7 @@ export default function createFeature({ files, publish, schtasks: run = schtasks
           if (config.wake) ctx.logger('desktop-session').warn(`定时唤醒仅支持 Windows，设置不会生效。${wakeNote}`)
         }
         const countdown = new PowerCountdown({ busy: () => ((ctx.get('mas.scheduler') as Upcoming | undefined)?.activeIds().length ?? 0) > 0,
-          log: message => ctx.logger('desktop-session').info(message), changed: publish })
+          log: message => ctx.logger('desktop-session').info(message), warn: message => ctx.logger('desktop-session').warn(message), changed: publish })
         ctx.effect(() => () => countdown.cancel('插件已卸载'))
         const events = ctx as unknown as Events
         const { afterTasks } = config

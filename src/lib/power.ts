@@ -76,7 +76,7 @@ export class PowerCountdown {
   private delay = 0
   private timer?: ReturnType<typeof setTimeout>
   private current?: CountdownState
-  private readonly options: { busy: () => boolean; log: (message: string) => void; changed: () => void; execute?: (action: PowerAction) => Promise<void> }
+  private readonly options: { busy: () => boolean; log: (message: string) => void; warn?: (message: string) => void; changed: () => void; execute?: (action: PowerAction) => Promise<void> }
   constructor(options: PowerCountdown['options']) { this.options = options }
 
   /** Remember what a finished queue asked for. The delay of the longest request wins. */
@@ -139,7 +139,7 @@ export class PowerCountdown {
     try {
       await (this.options.execute ?? defaultExecute)(action)
     } catch (error) {
-      this.options.log(`电源动作失败：${error instanceof Error ? error.message : String(error)}`)
+      ;(this.options.warn ?? this.options.log)(`电源动作失败：${error instanceof Error ? error.message : String(error)}`)
     }
   }
 }

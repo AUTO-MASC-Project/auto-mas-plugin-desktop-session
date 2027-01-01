@@ -1,3 +1,4 @@
+import { type SystemLogger } from '@auto-mas/plugin-sdk/server/logging'
 import type { EnvironmentHost } from '@auto-mas/plugin-sdk/server/environment'
 import type { PluginFiles } from '@auto-mas/plugin-sdk/server/files'
 import { spawn } from 'node:child_process'
@@ -75,7 +76,10 @@ export class WindowsDesktopSession implements DesktopSession {
   private readonly config: Config
   private readonly publish: () => void
 
-  constructor(files: PluginFiles, config: Config, publish: () => void) {
+  private readonly logger?: SystemLogger
+
+  constructor(files: PluginFiles, config: Config, publish: () => void, logger?: SystemLogger) {
+    this.logger = logger
     this.files = files
     this.config = config
     this.publish = publish
@@ -383,7 +387,10 @@ export class WindowsDesktopSession implements DesktopSession {
       this.viewer = undefined
       this.connected = false
       this.publish()
-      if (lost && this.running && this.usable()) void this.connectWith(true).catch(() => {})
+      if (!lost) return
+      if (!this.running || !this.usable()) { this.logger?.info('桌面分身已断开'); return }
+      this.logger?.warn('桌面分身在任务运行期间断开，正在重新连接')
+      void this.connectWith(true).catch(error => this.logger?.error('桌面分身重新连接失败，正在其中运行的任务可能失败：%s', messageOf(error)))
     })
     try {
       await this.claim(await opened.promise)
@@ -391,6 +398,7 @@ export class WindowsDesktopSession implements DesktopSession {
       // Windows may set the sign-in time only after the connection is up. The agent runs once the sign-in is complete.
       await this.claim(this.owned)
       this.connected = true
+      this.logger?.info('桌面分身已连接')
       this.publish()
     } catch (error) {
       helper.stop()
